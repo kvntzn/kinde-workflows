@@ -1,24 +1,20 @@
 import {
-  accessTokenCustomClaims,
-  idTokenCustomClaims,
   WorkflowSettings,
   WorkflowTrigger,
   createKindeAPI,
-  onUserTokenGeneratedEvent,
+  onPostAuthenticationEvent,
 } from '@kinde/infrastructure'
 
 /**
- * UTM Tenant Assignment Workflow
- * Triggered when user tokens are generated.
- * Adds tenant and UTM data as custom claims in issued tokens.
+ * Post Authentication Workflow
+ * Triggered after user authentication.
+ * Fetches UTM data and can be used to sync user/tenant data to external systems.
  */
 export const workflowSettings: WorkflowSettings = {
-  id: 'utmTenantAssignment',
-  name: 'UTM Tenant Assignment',
-  trigger: WorkflowTrigger.UserTokenGeneration,
+  id: 'postAuthenticationUTMSync',
+  name: 'Post Authentication UTM Sync',
+  trigger: WorkflowTrigger.PostAuthentication,
   bindings: {
-    'kinde.accessToken': {},
-    'kinde.idToken': {},
     'kinde.env': {},
     'kinde.fetch': {},
     'kinde.mfa': {},
@@ -46,20 +42,10 @@ interface UTMData {
   utm_term?: string | null
 }
 
-interface TokenClaims {
-  tenant_slug?: string
-  utm_source?: string
-  utm_campaign?: string
-  utm_content?: string
-  utm_medium?: string
-  utm_term?: string
-  assignment_timestamp?: string
-}
-
-export default async function Workflow(event: onUserTokenGeneratedEvent) {
+export default async function Workflow(event: onPostAuthenticationEvent) {
   const userId = event.context.user.id
 
-  console.log('[UTM Workflow] Starting workflow for user', {
+  console.log('[Post Auth Workflow] Starting workflow for user', {
     userId,
     timestamp: new Date().toISOString(),
   })
@@ -67,7 +53,7 @@ export default async function Workflow(event: onUserTokenGeneratedEvent) {
   const kindeAPI = await createKindeAPI(event)
 
   try {
-    console.log('[UTM Workflow] Fetching user properties from Kinde API')
+    console.log('[Post Auth Workflow] Fetching user properties from Kinde API')
 
     // Fetch user properties (contains UTM data)
     const response = (await kindeAPI.get({
@@ -77,7 +63,7 @@ export default async function Workflow(event: onUserTokenGeneratedEvent) {
     // Parse the array of properties
     const properties = response?.data?.properties || []
 
-    console.log('[UTM Workflow] Received user properties', {
+    console.log('[Post Auth Workflow] Received user properties', {
       propertyCount: properties.length,
       propertyKeys: properties.map((p) => p.key),
     })
@@ -92,7 +78,7 @@ export default async function Workflow(event: onUserTokenGeneratedEvent) {
     const utmMedium = getProp('kp_usr_utm_medium')
     const utmTerm = getProp('kp_usr_utm_term')
 
-    console.log('[UTM Workflow] Extracted UTM parameters', {
+    console.log('[Post Auth Workflow] Extracted UTM parameters', {
       utmSource,
       utmCampaign,
       utmContent,
@@ -109,7 +95,7 @@ export default async function Workflow(event: onUserTokenGeneratedEvent) {
     })
 
     if (tenantSlug) {
-      console.log('[UTM Workflow] Tenant extracted from UTM data', {
+      console.log('[Post Auth Workflow] Tenant extracted from UTM data', {
         tenantSlug,
         extractionStrategy: getTenantExtractionStrategy({
           utm_source: utmSource,
@@ -118,8 +104,29 @@ export default async function Workflow(event: onUserTokenGeneratedEvent) {
           utm_term: utmTerm,
         }),
       })
+
+      // TODO: Call your backend API to sync user and tenant data
+      // await syncUserToBackend({
+      //   kindeUserId: userId,
+      //   tenantSlug: tenantSlug,
+      //   utmData: {
+      //     utm_source: utmSource,
+      //     utm_campaign: utmCampaign,
+      //     utm_content: utmContent,
+      //     utm_medium: utmMedium,
+      //     utm_term: utmTerm,
+      //   },
+      // });
+
+      console.log(
+        '[Post Auth Workflow] User authenticated with tenant context',
+        {
+          userId,
+          tenantSlug,
+        }
+      )
     } else {
-      console.warn('[UTM Workflow] No tenant found in UTM data', {
+      console.warn('[Post Auth Workflow] No tenant found in UTM data', {
         userId,
         availableUTMParams: {
           utmSource,
@@ -130,76 +137,15 @@ export default async function Workflow(event: onUserTokenGeneratedEvent) {
         },
       })
     }
-
-    // Add custom claims to both tokens
-    const accessToken = accessTokenCustomClaims<TokenClaims>()
-    const idToken = idTokenCustomClaims<TokenClaims>()
-
-    const assignmentTimestamp = new Date().toISOString()
-
-    let claimsAdded = 0
-
-    if (tenantSlug) {
-      accessToken.tenant_slug = tenantSlug
-      idToken.tenant_slug = tenantSlug
-      claimsAdded++
-    }
-
-    if (utmSource) {
-      accessToken.utm_source = utmSource
-      idToken.utm_source = utmSource
-      claimsAdded++
-    }
-
-    if (utmCampaign) {
-      accessToken.utm_campaign = utmCampaign
-      idToken.utm_campaign = utmCampaign
-      claimsAdded++
-    }
-
-    if (utmContent) {
-      accessToken.utm_content = utmContent
-      idToken.utm_content = utmContent
-      claimsAdded++
-    }
-
-    if (utmMedium) {
-      accessToken.utm_medium = utmMedium
-      idToken.utm_medium = utmMedium
-      claimsAdded++
-    }
-
-    if (utmTerm) {
-      accessToken.utm_term = utmTerm
-      idToken.utm_term = utmTerm
-      claimsAdded++
-    }
-
-    // Always include a timestamp for when the assignment occurred
-    accessToken.assignment_timestamp = assignmentTimestamp
-    idToken.assignment_timestamp = assignmentTimestamp
-    claimsAdded++
-
-    console.log('[UTM Workflow] Successfully added custom claims to tokens', {
-      userId,
-      claimsAdded,
-      tenantSlug,
-      utmSource,
-      utmCampaign,
-      utmContent,
-      utmMedium,
-      utmTerm,
-      assignmentTimestamp,
-    })
   } catch (error) {
-    console.error('[UTM Workflow] Failed to process UTM data', {
+    console.error('[Post Auth Workflow] Failed to process UTM data', {
       userId,
       error: error instanceof Error ? error.message : String(error),
       stack: error instanceof Error ? error.stack : undefined,
     })
   }
 
-  console.log('[UTM Workflow] Workflow completed', {
+  console.log('[Post Auth Workflow] Workflow completed', {
     userId,
     timestamp: new Date().toISOString(),
   })
